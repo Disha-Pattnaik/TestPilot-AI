@@ -1,7 +1,8 @@
 import os
+import re
+
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 load_dotenv()
 
@@ -9,37 +10,73 @@ MODEL_NAME = "gemini-3.8-flash"
 
 
 def generate_response(prompt):
+    """
+    Generate a response using the Gemini LLM.
+    """
 
     api_key = os.getenv("GEMINI_API_KEY")
 
     if not api_key:
         raise ValueError("Gemini API key not found.")
 
-    retry_options = types.HttpRetryOptions(
-        attempts=5,
-        initial_delay=2.0,
-        max_delay=30.0,
-        http_status_codes=[408, 429, 500, 502, 503, 504]
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=api_key,
+        max_retries=3,
+        timeout=180,
     )
 
-    client = genai.Client(
-        api_key=api_key,
-        http_options=types.HttpOptions(
-            timeout=120000,
-            retry_options=retry_options
+    response = llm.invoke(prompt)
+
+    content = response.content
+
+    # Handle list-based response content
+    if isinstance(content, list):
+        text_parts = []
+
+        for block in content:
+            if isinstance(block, dict) and "text" in block:
+                text_parts.append(block["text"])
+            elif isinstance(block, str):
+                text_parts.append(block)
+
+        content = "\n".join(text_parts)
+
+    # Validate response
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError(
+            "Gemini returned an empty or unsupported response."
         )
-    )
 
-    try:
-        response = client.models.generate_content(
-            model=MODEL_NAME,
-            contents=prompt
-        )
+    return content.strip()
 
-        if not response.text:
-            raise RuntimeError("Gemini returned an empty response.")
 
-        return response.text.strip()
+def clean_generated_code(code):
+    """
+    Clean LLM-generated Python code by removing
+    markdown fences and numbered list prefixes.
+    """
 
-    finally:
-        client.close()
+    if not isinstance(code, str):
+        raise TypeError("Generated code must be a string.")
+
+    code = code.strip()
+
+    # Remove markdown code fences
+    if code.startswith("```"):
+        lines = code.splitlines()
+
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+
+        code = "\n".join(lines)
+
+    code = code.strip()
+
+    # Remove numbered list prefixes such as "1. "
+    code = re.sub(r"^\s*\d+\.\s+", "", code, count=1)
+
+    return code.strip()
